@@ -2277,6 +2277,7 @@ TRITONBACKEND_Initialize(TRITONBACKEND_Backend* backend)
   triton::common::TritonJson::Value cmdline;
   backend_state->shm_default_byte_size = 1 * 1024 * 1024;  // 1 MB
   backend_state->shm_growth_byte_size = 1 * 1024 * 1024;   // 1 MB
+  backend_state->shm_shrink_threshold_byte_size = 0;       // Disabled
   backend_state->stub_timeout_seconds = 30;
   backend_state->shm_message_queue_size = 1000;
   backend_state->thread_pool_size = 32;
@@ -2323,6 +2324,33 @@ TRITONBACKEND_Initialize(TRITONBACKEND_Backend* backend)
       }
       catch (const std::invalid_argument& ia) {
         return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, ia.what());
+      }
+    }
+
+    triton::common::TritonJson::Value shm_shrink_threshold_size;
+    std::string shm_shrink_threshold_byte_size;
+    if (cmdline.Find(
+            "shm-shrink-threshold-byte-size", &shm_shrink_threshold_size)) {
+      RETURN_IF_ERROR(
+          shm_shrink_threshold_size.AsString(&shm_shrink_threshold_byte_size));
+      try {
+        backend_state->shm_shrink_threshold_byte_size =
+            std::stoll(shm_shrink_threshold_byte_size);
+        if (backend_state->shm_shrink_threshold_byte_size < 0) {
+          return TRITONSERVER_ErrorNew(
+              TRITONSERVER_ERROR_INVALID_ARG,
+              "shm-shrink-threshold-byte-size can't be smaller than zero.");
+        }
+#ifdef _WIN32
+        if (backend_state->shm_shrink_threshold_byte_size > 0) {
+          return TRITONSERVER_ErrorNew(
+              TRITONSERVER_ERROR_UNSUPPORTED,
+              "shm-shrink-threshold-byte-size is not supported on Windows.");
+        }
+#endif
+      }
+      catch (const std::logic_error& le) {
+        return TRITONSERVER_ErrorNew(TRITONSERVER_ERROR_INVALID_ARG, le.what());
       }
     }
 
@@ -2408,6 +2436,8 @@ TRITONBACKEND_Initialize(TRITONBACKEND_Backend* backend)
        std::to_string(backend_state->shm_default_byte_size) +
        ",shm-growth-byte-size=" +
        std::to_string(backend_state->shm_growth_byte_size) +
+       ",shm-shrink-threshold-byte-size=" +
+       std::to_string(backend_state->shm_shrink_threshold_byte_size) +
        ",stub-timeout-seconds=" +
        std::to_string(backend_state->stub_timeout_seconds))
           .c_str());
