@@ -97,11 +97,18 @@ struct alignas(16) AllocatedShmOwnership {
   uint32_t ref_count_;
 };
 
+struct ShmShrinkConfig {
+  uint64_t threshold_bytes;
+  uint64_t min_size;
+  uint64_t growth_bytes;
+};
+
 class SharedMemoryManager {
  public:
   SharedMemoryManager(
       const std::string& shm_region_name, size_t shm_size,
-      size_t shm_growth_bytes, bool create);
+      size_t shm_growth_bytes, bool create,
+      size_t shm_shrink_threshold_bytes = 0);
 
   SharedMemoryManager(const std::string& shm_region_name);
 
@@ -177,6 +184,7 @@ class SharedMemoryManager {
     GrowIfNeeded(0);
     void* ptr = managed_buffer_->get_address_from_handle(handle);
     managed_buffer_->deallocate(ptr);
+    ShrinkIfPossible();
   }
 
   void DeallocateUnsafe(bi::managed_external_buffer::handle_t handle)
@@ -187,6 +195,7 @@ class SharedMemoryManager {
     }
     void* ptr = managed_buffer_->get_address_from_handle(handle);
     managed_buffer_->deallocate(ptr);
+    ShrinkIfPossible();
   }
 
   void GrowIfNeeded(uint64_t bytes);
@@ -217,6 +226,7 @@ class SharedMemoryManager {
   bi::interprocess_mutex* shm_mutex_;
   size_t shm_growth_bytes_;
   uint64_t* total_size_;
+  ShmShrinkConfig* shrink_config_;
   bool create_;
   bool delete_region_;
   std::unique_ptr<CUDAMemoryPoolManager> cuda_memory_pool_manager_;
@@ -261,5 +271,8 @@ class SharedMemoryManager {
 
     return ptr;
   }
+
+  // Caller must hold shm_mutex_ and have called GrowIfNeeded(0).
+  void ShrinkIfPossible();
 };
 }}}  // namespace triton::backend::python
