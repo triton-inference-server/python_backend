@@ -1700,6 +1700,7 @@ ModelInstanceState::ProcessRequests(
           responses->emplace_back(nullptr);
           LOG_MESSAGE(TRITONSERVER_LOG_ERROR, "Fail to create response");
           TRITONSERVER_ErrorDelete(err);
+          reporter.SetSuccessStatus(i, false);
         }
       }
     }
@@ -1758,6 +1759,7 @@ ModelInstanceState::ProcessRequests(
               "failed sending response");
           TRITONSERVER_ErrorDelete(err);
           (*responses)[r] = nullptr;
+          reporter.SetSuccessStatus(r, false);
 
           // Reset the release flags for the request.
           pb_infer_requests[r]->SetReleaseFlags(
@@ -1780,6 +1782,7 @@ ModelInstanceState::ProcessRequests(
         // Reset the release flags for the request.
         pb_infer_requests[r]->SetReleaseFlags(TRITONSERVER_REQUEST_RELEASE_ALL);
 
+        reporter.SetSuccessStatus(r, false);
         continue;
       }
 
@@ -1795,6 +1798,11 @@ ModelInstanceState::ProcessRequests(
         requested_output_names.insert(output_name);
       }
 
+      if ((*responses)[r] == nullptr) {
+        reporter.SetSuccessStatus(r, false);
+        continue;
+      }
+
       bool require_deferred_callback = false;
 
 #ifdef TRITON_ENABLE_GPU
@@ -1808,10 +1816,13 @@ ModelInstanceState::ProcessRequests(
 
       gpu_output_buffers[r] =
           std::vector<std::pair<std::unique_ptr<PbMemory>, void*>>{};
-      infer_response->Send(
-          response, CudaStream(), require_deferred_callback,
-          TRITONSERVER_RESPONSE_COMPLETE_FINAL, Stub()->ShmPool(),
-          gpu_buffer_helper, gpu_output_buffers[r], requested_output_names);
+      if (!infer_response->Send(
+              response, CudaStream(), require_deferred_callback,
+              TRITONSERVER_RESPONSE_COMPLETE_FINAL, Stub()->ShmPool(),
+              gpu_buffer_helper, gpu_output_buffers[r],
+              requested_output_names)) {
+        reporter.SetSuccessStatus(r, false);
+      }
 
       requires_deferred_callback[r] = require_deferred_callback;
 
@@ -1875,6 +1886,10 @@ ModelInstanceState::ProcessRequests(
                     CudaStream(), &cuda_used));
             cuda_copy |= cuda_used;
           }
+        }
+        if (!gpu_output_buffer.empty() &&
+            (*responses)[response_index] == nullptr) {
+          reporter.SetSuccessStatus(response_index, false);
         }
         response_index++;
 #ifdef TRITON_ENABLE_GPU
