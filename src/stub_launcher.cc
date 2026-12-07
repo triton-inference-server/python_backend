@@ -26,13 +26,20 @@
 
 #include "stub_launcher.h"
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <limits>
 
 #include "pb_utils.h"
 #include "python_be.h"
 
 #ifdef _WIN32
 #include <process.h>  // getpid()
+#else
+#include <sys/wait.h>
+
+#include <csignal>
 #endif
 
 extern char** environ;
@@ -42,7 +49,7 @@ namespace triton { namespace backend { namespace python {
 StubLauncher::StubLauncher(const std::string stub_process_kind)
     : parent_pid_(0), is_initialized_(false),
       stub_process_kind_(stub_process_kind), model_instance_name_(""),
-      device_id_(0), kind_("")
+      device_id_(0), kind_(""), stub_timeout_seconds_(30)
 {
 }
 
@@ -51,7 +58,7 @@ StubLauncher::StubLauncher(
     const int32_t device_id, const std::string kind)
     : is_initialized_(false), stub_process_kind_(stub_process_kind),
       model_instance_name_(model_instance_name), device_id_(device_id),
-      kind_(kind)
+      kind_(kind), stub_timeout_seconds_(30)
 {
 }
 
@@ -64,6 +71,7 @@ StubLauncher::Initialize(ModelState* model_state)
   shm_growth_byte_size_ = model_state->StateForBackend()->shm_growth_byte_size;
   shm_message_queue_size_ =
       model_state->StateForBackend()->shm_message_queue_size;
+  stub_timeout_seconds_ = model_state->StateForBackend()->stub_timeout_seconds;
   python_execution_env_ = model_state->PythonExecutionEnv();
   python_lib_ = model_state->StateForBackend()->python_lib;
   model_state->ModelConfig().Write(&model_config_buffer_);
@@ -814,15 +822,33 @@ void
 StubLauncher::TerminateStub(ModelState* model_state)
 {
   if (is_initialized_) {
+    // Single teardown budget: finalize + wait share stub_timeout_seconds_.
     bool force_kill = false;
+    int64_t remaining_seconds = stub_timeout_seconds_;
     if (is_healthy_) {
+      const int64_t total_timeout_ms = stub_timeout_seconds_ * 1000;
+      // Clamp to INT_MAX; MessageQueue::Pop takes int.
+      const int pop_timeout_ms = static_cast<int>(std::min<int64_t>(
+          total_timeout_ms,
+          static_cast<int64_t>(std::numeric_limits<int>::max())));
       // Finalize command does not have any arguments.
       std::unique_ptr<IPCMessage> ipc_message =
           IPCMessage::Create(shm_pool_, false /* inline_response */);
 
       ipc_message->Command() = PYTHONSTUB_FinalizeRequest;
       stub_message_queue_->Push(ipc_message->ShmHandle());
-      parent_message_queue_->Pop();
+      bool success = false;
+      const auto pop_start = std::chrono::steady_clock::now();
+      parent_message_queue_->Pop(pop_timeout_ms, success);
+      const int64_t pop_elapsed_s =
+          std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::steady_clock::now() - pop_start)
+              .count();
+      remaining_seconds =
+          std::max<int64_t>(0, stub_timeout_seconds_ - pop_elapsed_s);
+      if (!success) {
+        force_kill = true;
+      }
 
       stub_message_queue_.reset();
       parent_message_queue_.reset();
@@ -833,16 +859,14 @@ StubLauncher::TerminateStub(ModelState* model_state)
 
     if (force_kill) {
       KillStubProcess();
-    } else {
-      WaitForStubProcess();
+    } else if (!WaitForStubProcessWithTimeout(remaining_seconds)) {
+      KillStubProcess();
     }
   }
 
-// Nothing will happen if python_execution_env_ doesn't exist
-#ifndef _WIN32
-  model_state->StateForBackend()->env_manager->DropEnvironment(
-      python_execution_env_);
-#endif
+  if (shm_pool_ != nullptr) {
+    shm_pool_->RemoveShmRegion();
+  }
 
   // First destroy the IPCControl. This makes sure that IPCControl is
   // destroyed before the shared memory manager goes out of scope.
@@ -943,7 +967,85 @@ StubLauncher::WaitForStubProcess()
     // Added this check to ensure server doesn't hang waiting after stub
     // process has already be killed and cannot be waited on
     waitpid(stub_pid_, &status, 0);
+    stub_pid_ = 0;
   }
+#endif
+}
+
+#ifndef _WIN32
+namespace {
+
+// True when waitpid status is a crash. SIGKILL is excluded: an unhealthy stub
+// is terminated that way on purpose.
+bool
+StubDiedOnCrashSignal(int status)
+{
+  if (!WIFSIGNALED(status)) {
+    return false;
+  }
+  switch (WTERMSIG(status)) {
+    case SIGSEGV:
+    case SIGABRT:
+    case SIGBUS:
+    case SIGILL:
+    case SIGFPE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+#endif
+
+bool
+StubLauncher::WaitForStubProcessWithTimeout(int64_t timeout_seconds)
+{
+#ifdef _WIN32
+  WaitForStubProcess();
+  return true;
+#else
+  if (stub_pid_ == 0) {
+    return true;
+  }
+
+  auto log_crash_signal = [this](int status) {
+    if (StubDiedOnCrashSignal(status)) {
+      LOG_MESSAGE(
+          TRITONSERVER_LOG_ERROR,
+          (std::string("Python backend stub '") + model_instance_name_ +
+           "' exited on signal " + std::to_string(WTERMSIG(status)))
+              .c_str());
+    }
+  };
+
+  for (int64_t elapsed = 0; elapsed < timeout_seconds; ++elapsed) {
+    int status = 0;
+    pid_t ret = waitpid(stub_pid_, &status, WNOHANG);
+    if (ret == stub_pid_ || ret == -1) {
+      if (ret == stub_pid_) {
+        log_crash_signal(status);
+      }
+      stub_pid_ = 0;
+      return true;
+    }
+    sleep(1);
+  }
+
+  // Stub may have exited during the last sleep(1); recheck before killing.
+  {
+    int status = 0;
+    pid_t ret = waitpid(stub_pid_, &status, WNOHANG);
+    if (ret == stub_pid_ || ret == -1) {
+      if (ret == stub_pid_) {
+        log_crash_signal(status);
+      }
+      stub_pid_ = 0;
+      return true;
+    }
+  }
+
+  return false;
 #endif
 }
 
