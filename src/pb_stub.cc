@@ -1672,8 +1672,12 @@ Stub::ProcessUserModelReadinessRequest(std::unique_ptr<IPCMessage>& ipc_message)
   readiness_payload->is_error_set = false;
   readiness_payload->error = 0;
 
+  // Must stay alive at least until the parent has acked (below) - it backs
+  // the shared memory referenced by readiness_payload->error, and freeing it
+  // any earlier (e.g. if scoped only to the block below) would let the
+  // parent read/reference-count already-freed shared memory.
+  std::unique_ptr<PbString> error_string_shm;
   if (has_exception) {
-    std::unique_ptr<PbString> error_string_shm;
     LOG_IF_EXCEPTION(
         error_string_shm = PbString::Create(shm_pool_, error_string));
     if (error_string_shm != nullptr) {
