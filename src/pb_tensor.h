@@ -1,4 +1,4 @@
-// Copyright 2021-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -91,13 +91,15 @@ class PbTensor {
   /// \param memory_ptr Pointer to the location of the data. Data must be
   /// contiguous and in C-order.
   /// \param byte_size Total number of bytes that the tensor uses.
-  /// \param shm_handle The shared memory handle of pointer if it is stored in
-  /// shared memory.
+  /// \param dl_managed_tensor Legacy DLPack tensor that owns the data, if any.
+  /// \param dl_managed_tensor_versioned Versioned DLPack tensor that owns the
+  /// data, if any. At most one of the two DLPack tensors may be set.
   PbTensor(
       const std::string& name, const std::vector<int64_t>& dims,
       TRITONSERVER_DataType dtype, TRITONSERVER_MemoryType memory_type,
       int64_t memory_type_id, void* memory_ptr, uint64_t byte_size,
-      DLManagedTensor* dl_managed_tensor = nullptr);
+      DLManagedTensor* dl_managed_tensor = nullptr,
+      DLManagedTensorVersioned* dl_managed_tensor_versioned = nullptr);
 
   /// This constructor is used when loading the tensor from shared memory.
   /// \param tensor_shm The name of the tensor
@@ -246,6 +248,7 @@ class PbTensor {
   TRITONSERVER_MemoryType memory_type_;
   uint64_t byte_size_;
   DLManagedTensor* dl_managed_tensor_;
+  DLManagedTensorVersioned* dl_managed_tensor_versioned_ = nullptr;
 
   bi::managed_external_buffer::handle_t shm_handle_;
 
