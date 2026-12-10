@@ -26,6 +26,8 @@
 
 #include "pb_metric_reporter.h"
 
+#include <algorithm>
+
 #include "triton/backend/backend_common.h"
 
 namespace triton { namespace backend { namespace python {
@@ -37,7 +39,7 @@ PbMetricReporter::PbMetricReporter(
     : instance_(instance), requests_(requests), request_count_(request_count),
       responses_(responses), total_batch_size_(0), exec_start_ns_(0),
       compute_start_ns_(0), compute_end_ns_(0), exec_end_ns_(0),
-      success_status_(true)
+      success_statuses_(request_count, true)
 {
 }
 
@@ -55,13 +57,15 @@ PbMetricReporter::~PbMetricReporter()
     if (responses_) {
       LOG_IF_ERROR(
           TRITONBACKEND_ModelInstanceReportStatistics(
-              instance_, request, ((*responses_)[r] != nullptr) /* success */,
+              instance_, request,
+              ((*responses_)[r] != nullptr) &&
+                  success_statuses_[r] /* success */,
               exec_start_ns_, compute_start_ns_, compute_end_ns_, exec_end_ns_),
           "failed reporting request statistics");
     } else {
       LOG_IF_ERROR(
           TRITONBACKEND_ModelInstanceReportStatistics(
-              instance_, request, success_status_, exec_start_ns_,
+              instance_, request, success_statuses_[r], exec_start_ns_,
               compute_start_ns_, compute_end_ns_, exec_end_ns_),
           "failed reporting request statistics");
     }
@@ -111,7 +115,21 @@ PbMetricReporter::SetExecEndNs(const uint64_t exec_end_ns)
 void
 PbMetricReporter::SetSuccessStatus(const bool success_status)
 {
-  success_status_ = success_status;
+  std::fill(success_statuses_.begin(), success_statuses_.end(), success_status);
+}
+
+void
+PbMetricReporter::SetSuccessStatus(
+    const uint32_t request_index, const bool success_status)
+{
+  if (request_index >= success_statuses_.size()) {
+    LOG_MESSAGE(
+        TRITONSERVER_LOG_ERROR, (std::string("Request index out of range: ") +
+                                 std::to_string(request_index))
+                                    .c_str());
+    return;
+  }
+  success_statuses_[request_index] = success_status;
 }
 
 }}}  // namespace triton::backend::python

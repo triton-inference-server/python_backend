@@ -52,7 +52,7 @@ struct ResponseShm {
     TRITONSERVER_Error* raasnie_err__ = (X); \
     if (raasnie_err__ != nullptr) {          \
       *E = raasnie_err__;                    \
-      return;                                \
+      return false;                          \
     }                                        \
   } while (false)
 
@@ -65,7 +65,7 @@ struct ResponseShm {
       TRITONSERVER_Error* rarie_err__ = TRITONSERVER_ErrorNew( \
           TRITONSERVER_ERROR_INTERNAL, pb_exception.what());   \
       *E = rarie_err__;                                        \
-      return;                                                  \
+      return false;                                            \
     }                                                          \
   } while (false)
 
@@ -99,8 +99,9 @@ class InferResponse {
   /// Send an inference response. If the response has a GPU tensor, sending the
   /// response needs to be done in two step. The boolean
   /// 'requires_deferred_callback' indicates whether DeferredSendCallback method
-  /// should be called or not.
-  void Send(
+  /// should be called or not. Returns true if no error occurred, false
+  /// otherwise.
+  bool Send(
       TRITONBACKEND_Response* response, void* cuda_stream,
       bool& requires_deferred_callback, const uint32_t flags,
       std::unique_ptr<SharedMemoryManager>& shm_pool,

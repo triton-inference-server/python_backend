@@ -226,7 +226,7 @@ InferResponse::IsLastResponse()
 }
 
 #ifndef TRITON_PB_STUB
-void
+bool
 InferResponse::Send(
     TRITONBACKEND_Response* response, void* cuda_stream,
     bool& requires_deferred_callback, const uint32_t flags,
@@ -273,7 +273,7 @@ InferResponse::Send(
   if (HasError()) {
     *response_error =
         TRITONSERVER_ErrorNew(Error()->Code(), Error()->Message().c_str());
-    return;
+    return false;
   }
 
   bool cuda_copy = false;
@@ -448,6 +448,8 @@ InferResponse::Send(
     cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(cuda_stream));
   }
 #endif  // TRITON_ENABLE_GPU
+
+  return true;
 }
 #endif
 
