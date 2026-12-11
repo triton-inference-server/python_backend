@@ -117,7 +117,7 @@ FetchContent_MakeAvailable(pybind11)
 FetchContent_Declare(
   dlpack
   GIT_REPOSITORY "https://github.com/dmlc/dlpack"
-  GIT_TAG "v0.8"
+  GIT_TAG "v1.1"
   GIT_SHALLOW ON
 )
 # Option must be set off so WIN32 build does not break
