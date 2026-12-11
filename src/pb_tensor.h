@@ -247,7 +247,7 @@ class PbTensor {
   std::vector<int64_t> dims_;
   TRITONSERVER_MemoryType memory_type_;
   uint64_t byte_size_;
-  DLManagedTensor* dl_managed_tensor_;
+  DLManagedTensor* dl_managed_tensor_ = nullptr;
   DLManagedTensorVersioned* dl_managed_tensor_versioned_ = nullptr;
 
   bi::managed_external_buffer::handle_t shm_handle_;

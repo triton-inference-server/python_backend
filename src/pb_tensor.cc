@@ -386,7 +386,10 @@ void
 PbTensor::DeleteDLPack()
 {
   if (dl_managed_tensor_ != nullptr) {
-    dl_managed_tensor_->deleter(dl_managed_tensor_);
+    // The DLPack specification allows a NULL deleter.
+    if (dl_managed_tensor_->deleter != nullptr) {
+      dl_managed_tensor_->deleter(dl_managed_tensor_);
+    }
     dl_managed_tensor_ = nullptr;
   }
   if (dl_managed_tensor_versioned_ != nullptr) {
@@ -534,6 +537,13 @@ PbTensor::FromDLPackCapsule(
           ". Python backend supports DLPack major version " +
           std::to_string(DLPACK_MAJOR_VERSION) + ".");
     }
+    // A Python backend tensor is writable, so read-only storage cannot be
+    // imported without copying it.
+    if (dl_managed_tensor_versioned->flags & DLPACK_FLAG_BITMASK_READ_ONLY) {
+      throw PythonBackendException(
+          "Read-only DLPack tensors are not supported by the Python backend. "
+          "Pass a writable tensor or a copy.");
+    }
     dl_tensor = &dl_managed_tensor_versioned->dl_tensor;
     used_capsule_name = "used_dltensor_versioned";
   } else {
@@ -605,10 +615,13 @@ PbTensor::FromDLPackCapsule(
   }
   byte_size *= (dl_tensor->dtype.bits + 7) / 8;
 
-  PyCapsule_SetName(dlpack_tensor.ptr(), used_capsule_name);
-  return std::make_unique<PbTensor>(
+  auto tensor = std::make_unique<PbTensor>(
       name, dims, dtype, memory_type, memory_type_id, memory_ptr, byte_size,
       dl_managed_tensor, dl_managed_tensor_versioned);
+  // Take ownership only once the tensor exists. If construction throws, the
+  // capsule is left unconsumed and its producer still frees it.
+  PyCapsule_SetName(dlpack_tensor.ptr(), used_capsule_name);
+  return tensor;
 }
 #endif  // TRITON_PB_STUB
 
