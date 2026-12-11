@@ -197,7 +197,8 @@ PbTensor::PbTensor(
     const std::string& name, const std::vector<int64_t>& dims,
     TRITONSERVER_DataType dtype, TRITONSERVER_MemoryType memory_type,
     int64_t memory_type_id, void* memory_ptr, uint64_t byte_size,
-    DLManagedTensor* dl_managed_tensor)
+    DLManagedTensor* dl_managed_tensor,
+    DLManagedTensorVersioned* dl_managed_tensor_versioned)
 {
   if (name == "") {
     throw PythonBackendException("Tensor name cannot be an empty string.");
@@ -232,6 +233,7 @@ PbTensor::PbTensor(
 
   byte_size_ = byte_size;
   dl_managed_tensor_ = dl_managed_tensor;
+  dl_managed_tensor_versioned_ = dl_managed_tensor_versioned;
 }
 
 bool
@@ -384,8 +386,18 @@ void
 PbTensor::DeleteDLPack()
 {
   if (dl_managed_tensor_ != nullptr) {
-    dl_managed_tensor_->deleter(dl_managed_tensor_);
+    // The DLPack specification allows a NULL deleter.
+    if (dl_managed_tensor_->deleter != nullptr) {
+      dl_managed_tensor_->deleter(dl_managed_tensor_);
+    }
     dl_managed_tensor_ = nullptr;
+  }
+  if (dl_managed_tensor_versioned_ != nullptr) {
+    // The DLPack specification allows a NULL deleter.
+    if (dl_managed_tensor_versioned_->deleter != nullptr) {
+      dl_managed_tensor_versioned_->deleter(dl_managed_tensor_versioned_);
+    }
+    dl_managed_tensor_versioned_ = nullptr;
   }
 }
 
@@ -479,19 +491,75 @@ std::shared_ptr<PbTensor>
 PbTensor::FromDLPackCapsule(
     const std::string& name, const py::capsule& dlpack_tensor)
 {
-  DLManagedTensor* dl_managed_tensor =
-      static_cast<DLManagedTensor*>(dlpack_tensor.get_pointer());
+  // A DLPack capsule is either legacy ("dltensor", holding DLManagedTensor) or
+  // versioned ("dltensor_versioned", holding DLManagedTensorVersioned). The two
+  // structs have different layouts, so the capsule name must be checked before
+  // the pointer is dereferenced. A consumed capsule is renamed by its consumer
+  // and must not be used again.
+  static constexpr char kLegacyName[] = "dltensor";
+  static constexpr char kVersionedName[] = "dltensor_versioned";
 
-  void* memory_ptr = dl_managed_tensor->dl_tensor.data;
-  memory_ptr = reinterpret_cast<char*>(memory_ptr) +
-               dl_managed_tensor->dl_tensor.byte_offset;
+  const char* capsule_name = PyCapsule_GetName(dlpack_tensor.ptr());
+  if (capsule_name == nullptr) {
+    PyErr_Clear();
+    throw PythonBackendException(
+        "Unsupported DLPack capsule: the capsule has no name. Expected a "
+        "capsule named 'dltensor' or 'dltensor_versioned'.");
+  }
 
-  int64_t* strides = dl_managed_tensor->dl_tensor.strides;
+  DLManagedTensor* dl_managed_tensor = nullptr;
+  DLManagedTensorVersioned* dl_managed_tensor_versioned = nullptr;
+  DLTensor* dl_tensor = nullptr;
+  const char* used_capsule_name = nullptr;
+  if (std::strcmp(capsule_name, kLegacyName) == 0) {
+    dl_managed_tensor = static_cast<DLManagedTensor*>(
+        PyCapsule_GetPointer(dlpack_tensor.ptr(), kLegacyName));
+    if (dl_managed_tensor == nullptr) {
+      PyErr_Clear();
+      throw PythonBackendException("DLPack capsule holds a null pointer.");
+    }
+    dl_tensor = &dl_managed_tensor->dl_tensor;
+    used_capsule_name = "used_dltensor";
+  } else if (std::strcmp(capsule_name, kVersionedName) == 0) {
+    dl_managed_tensor_versioned = static_cast<DLManagedTensorVersioned*>(
+        PyCapsule_GetPointer(dlpack_tensor.ptr(), kVersionedName));
+    if (dl_managed_tensor_versioned == nullptr) {
+      PyErr_Clear();
+      throw PythonBackendException("DLPack capsule holds a null pointer.");
+    }
+    // Only the version field is safe to read when the major version differs.
+    // The capsule is left unconsumed, so its producer still frees it.
+    if (dl_managed_tensor_versioned->version.major != DLPACK_MAJOR_VERSION) {
+      throw PythonBackendException(
+          "Unsupported DLPack version " +
+          std::to_string(dl_managed_tensor_versioned->version.major) + "." +
+          std::to_string(dl_managed_tensor_versioned->version.minor) +
+          ". Python backend supports DLPack major version " +
+          std::to_string(DLPACK_MAJOR_VERSION) + ".");
+    }
+    // A Python backend tensor is writable, so read-only storage cannot be
+    // imported without copying it.
+    if (dl_managed_tensor_versioned->flags & DLPACK_FLAG_BITMASK_READ_ONLY) {
+      throw PythonBackendException(
+          "Read-only DLPack tensors are not supported by the Python backend. "
+          "Pass a writable tensor or a copy.");
+    }
+    dl_tensor = &dl_managed_tensor_versioned->dl_tensor;
+    used_capsule_name = "used_dltensor_versioned";
+  } else {
+    throw PythonBackendException(
+        std::string("Unsupported DLPack capsule '") + capsule_name +
+        "'. Expected a capsule named 'dltensor' or 'dltensor_versioned'. "
+        "A consumed capsule cannot be reused.");
+  }
 
-  int ndim = dl_managed_tensor->dl_tensor.ndim;
-  std::vector<int64_t> dims(
-      dl_managed_tensor->dl_tensor.shape,
-      dl_managed_tensor->dl_tensor.shape + ndim);
+  void* memory_ptr = dl_tensor->data;
+  memory_ptr = reinterpret_cast<char*>(memory_ptr) + dl_tensor->byte_offset;
+
+  int64_t* strides = dl_tensor->strides;
+
+  int ndim = dl_tensor->ndim;
+  std::vector<int64_t> dims(dl_tensor->shape, dl_tensor->shape + ndim);
 
   // Check if the input is contiguous and in C order
   if (strides != nullptr) {
@@ -518,10 +586,10 @@ PbTensor::FromDLPackCapsule(
   TRITONSERVER_MemoryType memory_type;
   int64_t memory_type_id;
 
-  switch (dl_managed_tensor->dl_tensor.device.device_type) {
+  switch (dl_tensor->device.device_type) {
     case DLDeviceType::kDLCUDA:
       memory_type = TRITONSERVER_MEMORY_GPU;
-      memory_type_id = dl_managed_tensor->dl_tensor.device.device_id;
+      memory_type_id = dl_tensor->device.device_id;
       break;
     case DLDeviceType::kDLCPU:
       memory_type = TRITONSERVER_MEMORY_CPU;
@@ -533,26 +601,27 @@ PbTensor::FromDLPackCapsule(
       break;
     default:
       throw PythonBackendException(
-          "DLDevice type " +
-          std::to_string(dl_managed_tensor->dl_tensor.device.device_type) +
+          "DLDevice type " + std::to_string(dl_tensor->device.device_type) +
           " is not support by Python backend.");
       break;
   }
 
-  TRITONSERVER_DataType dtype =
-      dlpack_to_triton_type(dl_managed_tensor->dl_tensor.dtype);
+  TRITONSERVER_DataType dtype = dlpack_to_triton_type(dl_tensor->dtype);
 
   // Calculate tensor size.
   uint64_t byte_size = 1;
   for (auto& dim : dims) {
     byte_size *= dim;
   }
-  byte_size *= (dl_managed_tensor->dl_tensor.dtype.bits + 7) / 8;
+  byte_size *= (dl_tensor->dtype.bits + 7) / 8;
 
-  PyCapsule_SetName(dlpack_tensor.ptr(), "used_dlpack");
-  return std::make_unique<PbTensor>(
+  auto tensor = std::make_unique<PbTensor>(
       name, dims, dtype, memory_type, memory_type_id, memory_ptr, byte_size,
-      dl_managed_tensor);
+      dl_managed_tensor, dl_managed_tensor_versioned);
+  // Take ownership only once the tensor exists. If construction throws, the
+  // capsule is left unconsumed and its producer still frees it.
+  PyCapsule_SetName(dlpack_tensor.ptr(), used_capsule_name);
+  return tensor;
 }
 #endif  // TRITON_PB_STUB
 
