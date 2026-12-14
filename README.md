@@ -1147,6 +1147,12 @@ required. You can configure the default shared memory used by each model
 instance using the `shm-default-byte-size` flag. The amount of shared memory
 growth can be configured using the `shm-growth-byte-size`.
 
+By default, a model instance's shared memory region never shrinks until the
+instance is unloaded. Set `shm-shrink-threshold-byte-size` (default `0`,
+disabled) to release trailing free memory back to the system after a
+deallocation when at least that many bytes can be freed, without shrinking
+below `shm-default-byte-size`. Not supported on Windows.
+
 You can also configure the timeout used for connecting Triton main process
 to the Python backend stubs using the `stub-timeout-seconds`. The default
 value is 30 seconds.

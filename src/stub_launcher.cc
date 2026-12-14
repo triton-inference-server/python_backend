@@ -69,6 +69,8 @@ StubLauncher::Initialize(ModelState* model_state)
   shm_default_byte_size_ =
       model_state->StateForBackend()->shm_default_byte_size;
   shm_growth_byte_size_ = model_state->StateForBackend()->shm_growth_byte_size;
+  shm_shrink_threshold_byte_size_ =
+      model_state->StateForBackend()->shm_shrink_threshold_byte_size;
   shm_message_queue_size_ =
       model_state->StateForBackend()->shm_message_queue_size;
   stub_timeout_seconds_ = model_state->StateForBackend()->stub_timeout_seconds;
@@ -146,7 +148,7 @@ StubLauncher::Setup()
     shm_pool_ = nullptr;
     shm_pool_ = std::make_unique<SharedMemoryManager>(
         shm_region_name_, shm_default_byte_size_, shm_growth_byte_size_,
-        true /* create */);
+        true /* create */, shm_shrink_threshold_byte_size_);
   }
   catch (const PythonBackendException& pb_exception) {
     return TRITONSERVER_ErrorNew(

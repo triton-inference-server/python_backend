@@ -216,6 +216,7 @@ struct BackendState {
   std::string python_lib;
   int64_t shm_default_byte_size;
   int64_t shm_growth_byte_size;
+  int64_t shm_shrink_threshold_byte_size;
   int64_t stub_timeout_seconds;
   int64_t shm_message_queue_size;
   std::atomic<int> number_of_instance_inits;
