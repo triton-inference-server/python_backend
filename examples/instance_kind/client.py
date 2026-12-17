@@ -1,4 +1,4 @@
-# Copyright (c) 2023, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2023-2026, NVIDIA CORPORATION. All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions
@@ -82,6 +82,7 @@ if __name__ == "__main__":
         "NVIDIA/DeepLearningExamples:torchhub",
         "nvidia_convnets_processing_utils",
         skip_validation=True,
+        trust_repo=True,
     )
 
     try:
