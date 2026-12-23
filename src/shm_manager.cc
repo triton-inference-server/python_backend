@@ -26,6 +26,7 @@
 
 #include "shm_manager.h"
 
+#include <algorithm>
 #include <atomic>
 #include <boost/interprocess/managed_external_buffer.hpp>
 #include <boost/interprocess/mapped_region.hpp>
@@ -123,7 +124,7 @@ CUDAMemoryPoolManager::CUDAPoolAddressMap()
 
 SharedMemoryManager::SharedMemoryManager(
     const std::string& shm_region_name, size_t shm_size,
-    size_t shm_growth_bytes, bool create)
+    size_t shm_growth_bytes, bool create, size_t shm_shrink_threshold_bytes)
 {
   shm_region_name_ = shm_region_name;
   create_ = create;
@@ -181,10 +182,21 @@ SharedMemoryManager::SharedMemoryManager(
       managed_buffer_->find_or_construct<bi::interprocess_mutex>("shm_mutex")();
   total_size_ = managed_buffer_->find_or_construct<uint64_t>("total size")();
   delete_region_ = true;
+  shrink_config_ = nullptr;
   if (create) {
     *total_size_ = current_capacity_;
     new (shm_mutex_) bi::interprocess_mutex;
     RegisterParentShmRegion(shm_region_name_);
+    if (shm_shrink_threshold_bytes > 0) {
+      shrink_config_ =
+          managed_buffer_->construct<ShmShrinkConfig>("shrink config")();
+      shrink_config_->threshold_bytes = shm_shrink_threshold_bytes;
+      shrink_config_->min_size = current_capacity_;
+      shrink_config_->growth_bytes = shm_growth_bytes_;
+    }
+  } else {
+    shrink_config_ =
+        managed_buffer_->find<ShmShrinkConfig>("shrink config").first;
   }
 }
 
@@ -211,6 +223,8 @@ SharedMemoryManager::SharedMemoryManager(const std::string& shm_region_name)
   shm_mutex_ =
       managed_buffer_->find_or_construct<bi::interprocess_mutex>("shm_mutex")();
   total_size_ = managed_buffer_->find_or_construct<uint64_t>("total size")();
+  shrink_config_ =
+      managed_buffer_->find<ShmShrinkConfig>("shrink config").first;
   delete_region_ = false;
 }
 
@@ -218,10 +232,13 @@ void
 SharedMemoryManager::GrowIfNeeded(uint64_t byte_size)
 {
   if (*total_size_ != current_capacity_) {
-    shm_map_ = std::make_shared<bi::mapped_region>(*shm_obj_, bi::read_write);
-    managed_buffer_ = std::make_unique<bi::managed_external_buffer>(
-        bi::open_only, shm_map_->get_address(), *total_size_);
-    old_shm_maps_.push_back(shm_map_);
+    // Existing mapping stays valid after shrink or regrowth within it.
+    if (*total_size_ > shm_map_->get_size()) {
+      shm_map_ = std::make_shared<bi::mapped_region>(*shm_obj_, bi::read_write);
+      managed_buffer_ = std::make_unique<bi::managed_external_buffer>(
+          bi::open_only, shm_map_->get_address(), *total_size_);
+      old_shm_maps_.push_back(shm_map_);
+    }
     current_capacity_ = *total_size_;
   }
 
@@ -244,10 +261,13 @@ SharedMemoryManager::GrowIfNeeded(uint64_t byte_size)
 
     try {
       shm_obj_->truncate(new_size);
-      shm_map_ = std::make_shared<bi::mapped_region>(*shm_obj_, bi::read_write);
-      old_shm_maps_.push_back(shm_map_);
-      managed_buffer_ = std::make_unique<bi::managed_external_buffer>(
-          bi::open_only, shm_map_->get_address(), new_size);
+      if (new_size > shm_map_->get_size()) {
+        shm_map_ =
+            std::make_shared<bi::mapped_region>(*shm_obj_, bi::read_write);
+        old_shm_maps_.push_back(shm_map_);
+        managed_buffer_ = std::make_unique<bi::managed_external_buffer>(
+            bi::open_only, shm_map_->get_address(), new_size);
+      }
       managed_buffer_->grow(new_size - current_capacity_);
       current_capacity_ = managed_buffer_->get_size();
       *total_size_ = new_size;
@@ -261,6 +281,50 @@ SharedMemoryManager::GrowIfNeeded(uint64_t byte_size)
       throw PythonBackendException(error_message);
     }
   }
+}
+
+void
+SharedMemoryManager::ShrinkIfPossible()
+{
+#ifndef _WIN32
+  if (shrink_config_ == nullptr) {
+    return;
+  }
+
+  const uint64_t threshold = shrink_config_->threshold_bytes;
+  const uint64_t growth_bytes = shrink_config_->growth_bytes;
+  const uint64_t old_size = current_capacity_;
+  if (managed_buffer_->get_free_memory() < threshold) {
+    return;
+  }
+
+  managed_buffer_->get_segment_manager()->shrink_to_fit();
+  const uint64_t fit_size = managed_buffer_->get_size();
+
+  uint64_t new_size =
+      growth_bytes * ((fit_size + growth_bytes - 1) / growth_bytes);
+  new_size = std::max<uint64_t>(new_size, shrink_config_->min_size);
+  if ((new_size >= old_size) || (old_size - new_size < threshold)) {
+    new_size = old_size;
+  }
+  if (new_size > fit_size) {
+    managed_buffer_->grow(new_size - fit_size);
+  }
+  if (new_size == old_size) {
+    return;
+  }
+
+  try {
+    shm_obj_->truncate(new_size);
+  }
+  catch (bi::interprocess_exception&) {
+    managed_buffer_->grow(old_size - new_size);
+    return;
+  }
+
+  current_capacity_ = new_size;
+  *total_size_ = new_size;
+#endif
 }
 
 size_t

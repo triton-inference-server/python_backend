@@ -202,6 +202,7 @@ class StubLauncher {
   std::string python_lib_;
   int64_t shm_default_byte_size_;
   int64_t shm_growth_byte_size_;
+  int64_t shm_shrink_threshold_byte_size_;
   int64_t shm_message_queue_size_;
   int64_t stub_timeout_seconds_;
 
