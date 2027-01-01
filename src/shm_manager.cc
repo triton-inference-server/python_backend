@@ -1,4 +1,4 @@
-// Copyright 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2021-2027, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -270,6 +270,21 @@ SharedMemoryManager::FreeMemory()
   return managed_buffer_->get_free_memory();
 }
 
+bool
+SharedMemoryManager::Contains(const void* address, uint64_t byte_size)
+{
+  const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+  bi::scoped_lock<bi::interprocess_mutex> guard{*shm_mutex_};
+  for (auto it = old_shm_maps_.rbegin(); it != old_shm_maps_.rend(); ++it) {
+    const uintptr_t map_start =
+        reinterpret_cast<uintptr_t>((*it)->get_address());
+    const uint64_t map_size = (*it)->get_size();
+    if (start >= map_start && start - map_start < map_size) {
+      return byte_size <= map_size - (start - map_start);
+    }
+  }
+  return false;
+}
 
 SharedMemoryManager::~SharedMemoryManager() noexcept(false)
 {
