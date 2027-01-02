@@ -436,8 +436,32 @@ ModelInstanceState::GetInputTensor(
           TRITONSERVER_MEMORY_CPU /* memory_type */, 0 /* memory_type_id */);
     } else {
       size_t byte_size = input_byte_size;
+      // An input that is in GPU memory is copied on a dedicated non-blocking
+      // stream. On the legacy default stream the copy would first wait for
+      // the work that is in flight on the blocking streams of the device, for
+      // example the inference of another model.
+      const bool gpu_input = (src_memory_type == TRITONSERVER_MEMORY_GPU);
+      cudaStream_t copy_stream = nullptr;
+      if (gpu_input) {
+        copy_stream = InputCopyStream(src_memory_type_id);
+      }
+
+      bool cuda_used = false;
       RETURN_IF_ERROR(backend::ReadInputTensor(
-          request, input_name, input_buffer, &byte_size));
+          request, input_name, input_buffer, &byte_size,
+          TRITONSERVER_MEMORY_CPU /* memory_type */, 0 /* memory_type_id */,
+          copy_stream, &cuda_used));
+
+#ifdef TRITON_ENABLE_GPU
+      // 'cuda_used' only describes the last buffer of the input, so wait for
+      // the copy whenever the input is in GPU memory.
+      if (gpu_input) {
+        RETURN_IF_CUDA_ERROR(
+            cudaStreamSynchronize(copy_stream), TRITONSERVER_ERROR_INTERNAL,
+            std::string("Failed to synchronize the copy of input '") +
+                input_name + "'");
+      }
+#endif  // TRITON_ENABLE_GPU
     }
 
     if (input_dtype == TRITONSERVER_TYPE_BYTES) {
@@ -522,15 +546,23 @@ ModelInstanceState::GetInputTensor(
 
       size_t byte_size = input_byte_size;
 
+      // Use the dedicated stream here as well. A KIND_CPU instance has no
+      // stream of its own, so CudaStream() would be the legacy default
+      // stream.
+      cudaStream_t copy_stream = InputCopyStream(src_memory_type_id);
+      if (copy_stream == nullptr) {
+        copy_stream = CudaStream();
+      }
+
       bool cuda_used = false;
       RETURN_IF_ERROR(backend::ReadInputTensor(
           request, input_name, reinterpret_cast<char*>(dev_ptr), &byte_size,
-          TRITONSERVER_MEMORY_GPU, src_memory_type_id, CudaStream(),
+          TRITONSERVER_MEMORY_GPU, src_memory_type_id, copy_stream,
           &cuda_used));
 
       if (cuda_used) {
 #ifdef TRITON_ENABLE_GPU
-        cudaStreamSynchronize(stream_);
+        cudaStreamSynchronize(copy_stream);
 #endif
       }
 
@@ -2026,6 +2058,56 @@ ModelInstanceState::ShareCUDAMemoryPool(const int32_t device_id)
 #endif  // TRITON_ENABLE_GPU
 }
 
+cudaStream_t
+ModelInstanceState::InputCopyStream(const int64_t device_id)
+{
+  cudaStream_t stream = nullptr;
+
+#ifdef TRITON_ENABLE_GPU
+  const auto it = input_copy_streams_.find(device_id);
+  if (it != input_copy_streams_.end()) {
+    return it->second;
+  }
+
+  // Make sure that correct device is set before creating stream and
+  // then restore the device to what was set by the caller.
+  int current_device;
+  auto cuerr = cudaGetDevice(&current_device);
+  bool overridden = false;
+  if (cuerr == cudaSuccess) {
+    overridden = (current_device != static_cast<int>(device_id));
+    if (overridden) {
+      cuerr = cudaSetDevice(static_cast<int>(device_id));
+    }
+  }
+
+  if (cuerr == cudaSuccess) {
+    cuerr = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+  }
+
+  if (overridden) {
+    cudaSetDevice(current_device);
+  }
+
+  if (cuerr != cudaSuccess) {
+    stream = nullptr;
+    LOG_MESSAGE(
+        TRITONSERVER_LOG_WARN,
+        (std::string(
+             "Failed to create a CUDA stream for the input copies of '") +
+         Name() + "' on device " + std::to_string(device_id) + ": " +
+         cudaGetErrorString(cuerr) + ". Will use the legacy default stream.")
+            .c_str());
+  }
+
+  // A failed attempt is kept as well so that it is not repeated for every
+  // request.
+  input_copy_streams_[device_id] = stream;
+#endif  // TRITON_ENABLE_GPU
+
+  return stream;
+}
+
 ModelInstanceState::~ModelInstanceState()
 {
   Stub()->UpdateHealth();
@@ -2039,6 +2121,24 @@ ModelInstanceState::~ModelInstanceState()
   TerminateMonitor();
   Stub()->ClearQueues();
   Stub().reset();
+
+#ifdef TRITON_ENABLE_GPU
+  for (const auto& device_stream : input_copy_streams_) {
+    if (device_stream.second == nullptr) {
+      continue;
+    }
+    cudaError_t err = cudaStreamDestroy(device_stream.second);
+    if (err != cudaSuccess) {
+      LOG_MESSAGE(
+          TRITONSERVER_LOG_ERROR,
+          (std::string("Failed to destroy the CUDA stream for the input copies "
+                       "of '") +
+           Name() + "' on device " + std::to_string(device_stream.first) +
+           ": " + cudaGetErrorString(err))
+              .c_str());
+    }
+  }
+#endif  // TRITON_ENABLE_GPU
 }
 
 TRITONSERVER_Error*

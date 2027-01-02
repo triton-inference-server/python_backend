@@ -295,6 +295,10 @@ class ModelInstanceState : public BackendModelInstance {
   std::unordered_map<intptr_t, std::shared_ptr<InferPayload>> infer_payload_;
   std::mutex infer_payload_mu_;
   std::unique_ptr<RequestExecutor> request_executor_;
+  // Non-blocking CUDA streams, one per device, for copying the input tensors
+  // that are in GPU memory. Only used by the thread that executes the
+  // requests of this instance.
+  std::unordered_map<int64_t, cudaStream_t> input_copy_streams_;
 
  public:
   static TRITONSERVER_Error* Create(
@@ -325,6 +329,12 @@ class ModelInstanceState : public BackendModelInstance {
       const uint32_t input_idx, std::shared_ptr<PbTensor>& input_tensor,
       TRITONBACKEND_Request* request,
       std::shared_ptr<std::vector<TRITONBACKEND_Response*>>& responses);
+
+  // Get the stream for copying the input tensors that are in the memory of
+  // the GPU 'device_id'. The stream is created on the first call. Returns
+  // nullptr, which is the legacy default stream, if the stream cannot be
+  // created.
+  cudaStream_t InputCopyStream(const int64_t device_id);
 
   // Process all the requests in the decoupled mode.
   TRITONSERVER_Error* ProcessRequests(
