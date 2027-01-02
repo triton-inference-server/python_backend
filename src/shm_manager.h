@@ -1,4 +1,4 @@
-// Copyright 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2021-2027, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -204,6 +204,10 @@ class SharedMemoryManager {
 
   uint64_t GetCurrentCapacity() { return current_capacity_; }
   void* GetBaseAddress() { return managed_buffer_->get_address(); }
+
+  /// Check that a buffer lies inside one of the mappings of the shared memory
+  /// region. Pointers taken before the region grew are valid.
+  bool Contains(const void* address, uint64_t byte_size);
 
   ~SharedMemoryManager() noexcept(false);
 

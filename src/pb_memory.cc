@@ -1,4 +1,4 @@
-// Copyright 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright 2022-2027, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
@@ -262,8 +262,7 @@ PbMemory::LoadFromSharedMemory(
 
   // This check only validates CPU shared memory access.
   if (memory_shm_ptr->memory_type != TRITONSERVER_MEMORY_GPU &&
-      (data_ptr + memory_shm_ptr->byte_size >
-       (char*)shm_pool->GetBaseAddress() + shm_pool->GetCurrentCapacity())) {
+      !shm_pool->Contains(data_ptr, memory_shm_ptr->byte_size)) {
     std::ostringstream oss;
     oss << "0x" << std::hex
         << (reinterpret_cast<uintptr_t>(data_ptr) + memory_shm_ptr->byte_size);
@@ -324,8 +323,7 @@ PbMemory::LoadFromSharedMemory(
 
   // This check only validates CPU shared memory access.
   if (memory_shm_ptr->memory_type != TRITONSERVER_MEMORY_GPU &&
-      (data_ptr + memory_shm_ptr->byte_size >
-       (char*)shm_pool->GetBaseAddress() + shm_pool->GetCurrentCapacity())) {
+      !shm_pool->Contains(data_ptr, memory_shm_ptr->byte_size)) {
     std::ostringstream oss;
     oss << "0x" << std::hex
         << (reinterpret_cast<uintptr_t>(data_ptr) + memory_shm_ptr->byte_size);
