@@ -110,6 +110,16 @@ StubLauncher::Initialize(ModelState* model_state)
 
   model_path_ = ss.str();
 
+  // A model that provides its own Python file must have it in the version
+  // directory. Check it here so that the model load fails right away, without
+  // starting a stub process. A Python based backend (runtime_modeldir_ is set)
+  // uses the model.py of the backend.
+  if ((runtime_modeldir_ == "DEFAULT") && !FileExists(model_path_)) {
+    return TRITONSERVER_ErrorNew(
+        TRITONSERVER_ERROR_INVALID_ARG,
+        ("Python model file not found in '" + model_path_ + "'").c_str());
+  }
+
   // FIXME [DLIS-5969]: Enable for Windows when custom execution environments
   // are supported.
   if (python_execution_env_ != "") {
